@@ -6,7 +6,6 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
@@ -21,16 +20,11 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.TextView;
 
-import org.json.JSONObject;
-
-import java.net.HttpURLConnection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicReference;
 
 // Camera pop-ups: watches the sensors named by "popup" on this TV's cameras in homeassistant.json, and
 // when one turns on (a person at the door, motion), shows that camera live in a corner window over
@@ -49,8 +43,7 @@ public final class CameraWatch extends Service {
 
     // The window, while it's up.
     private View window;
-    private final AtomicReference<Thread> streaming = new AtomicReference<>();
-    private final AtomicReference<HttpURLConnection> conn = new AtomicReference<>();
+    private CameraView video;
     private final Runnable close = this::hide;
 
     // Start or stop the watch to match what's saved: running only while a camera has "popup".
@@ -147,9 +140,8 @@ public final class CameraWatch extends Service {
         box.setClipToOutline(true);
         box.setFocusable(true);
         box.setFocusableInTouchMode(true);
-        final ImageView picture = new ImageView(this);
-        picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        box.addView(picture, new FrameLayout.LayoutParams(-1, -1));
+        final CameraView video = new CameraView(this, ha, true);
+        box.addView(video, new FrameLayout.LayoutParams(-1, -1));
         TextView label = new TextView(this);
         label.setTextSize(TypedValue.COMPLEX_UNIT_PX, 24 * s);
         label.setTextColor(Color.WHITE);
@@ -163,7 +155,9 @@ public final class CameraWatch extends Service {
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h,
                 Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                         : WindowManager.LayoutParams.TYPE_PHONE,
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON, PixelFormat.TRANSLUCENT);
+                // Hardware drawing: the video inside the WebView needs it.
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.TOP | Gravity.END;
         p.x = margin;
         p.y = margin;
@@ -173,33 +167,14 @@ public final class CameraWatch extends Service {
             return; // no permission after all
         }
         window = box;
+        this.video = video;
         box.requestFocus();
-
-        final int maxWidth = w;
-        Thread th = new Thread(() -> {
-            Thread me = Thread.currentThread();
-            while (streaming.get() == me) {
-                try {
-                    ha.stream(cam.entity, conn, (jpeg, n) -> {
-                        if (streaming.get() != me) return false;
-                        final Bitmap b = HomeAssistant.decode(jpeg, n, maxWidth);
-                        if (b != null) main.post(() -> { if (streaming.get() == me) picture.setImageBitmap(b); });
-                        return true;
-                    });
-                } catch (Exception ignored) {}
-                try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
-            }
-        });
-        streaming.set(th);
-        th.start();
+        video.play(cam, null);
     }
 
     private void hide() {
         main.removeCallbacks(close);
-        Thread old = streaming.getAndSet(null);
-        if (old != null) old.interrupt();
-        final HttpURLConnection c = conn.getAndSet(null);
-        if (c != null) new Thread(c::disconnect).start();
+        if (video != null) { video.release(); video = null; }
         if (window != null) {
             try { ((WindowManager) getSystemService(WINDOW_SERVICE)).removeView(window); } catch (Exception ignored) {}
             window = null;

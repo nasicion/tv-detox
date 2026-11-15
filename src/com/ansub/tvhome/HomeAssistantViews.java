@@ -2,7 +2,6 @@ package com.ansub.tvhome;
 
 import android.app.Activity;
 import android.app.Dialog;
-import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -14,19 +13,16 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 // What opens from a Home Assistant tile: the air conditioner's panel and the full-screen camera.
 // Both use the home screen's own glass look and close with Back.
@@ -232,9 +228,8 @@ final class HomeAssistantViews {
         final Dialog d = new Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         FrameLayout box = new FrameLayout(a);
         box.setBackgroundColor(Color.BLACK);
-        final ImageView picture = new ImageView(a);
-        picture.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        box.addView(picture, new FrameLayout.LayoutParams(-1, -1));
+        final CameraView video = new CameraView(a, ha, false);
+        box.addView(video, new FrameLayout.LayoutParams(-1, -1));
         final TextView label = text(px(28), Color.WHITE, semibold);
         label.setShadowLayer(px(10), 0, px(2), 0xCC000000);
         // Bottom left: cameras usually print their own date and time at the top.
@@ -249,72 +244,31 @@ final class HomeAssistantViews {
         d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         final int[] at = {first};
-        final AtomicReference<Thread> running = new AtomicReference<>();
-        final AtomicReference<HttpURLConnection> conn = new AtomicReference<>();
-        final int maxWidth = a.getResources().getDisplayMetrics().widthPixels;
-
-        final Runnable[] start = new Runnable[1];
-        start[0] = () -> {
-            stop(running, conn);
-            final HomeAssistant.Item cam = cams.get(at[0]);
+        final CameraView.Listener status = new CameraView.Listener() {
+            @Override public void playing() { note.setText(""); }
+            @Override public void trouble() { note.setText(Strings.t("Couldn't reach Home Assistant")); }
+        };
+        final Runnable start = () -> {
+            HomeAssistant.Item cam = cams.get(at[0]);
             label.setText(cam.name + (cams.size() > 1 ? "   ‹ " + (at[0] + 1) + "/" + cams.size() + " ›" : ""));
             note.setText(Strings.t("Connecting…"));
-            picture.setImageDrawable(null);
-            // Only one frame waits for the screen at a time: a slow TV drops frames instead of falling behind.
-            final AtomicBoolean drawing = new AtomicBoolean(false);
-            Thread th = new Thread(() -> {
-                Thread me = Thread.currentThread();
-                while (running.get() == me) {
-                    try {
-                        ha.stream(cam.entity, conn, (jpeg, n) -> {
-                            if (running.get() != me) return false;
-                            if (drawing.get()) return true;
-                            final Bitmap b = HomeAssistant.decode(jpeg, n, maxWidth);
-                            if (b == null) return true;
-                            drawing.set(true);
-                            a.runOnUiThread(() -> {
-                                if (running.get() == me) {
-                                    picture.setImageBitmap(b);
-                                    note.setText("");
-                                }
-                                drawing.set(false);
-                            });
-                            return true;
-                        });
-                    } catch (Exception e) {
-                        if (running.get() != me) return;
-                        a.runOnUiThread(() -> note.setText(Strings.t("Couldn't reach Home Assistant")));
-                    }
-                    // The stream ended or failed: try again shortly, while the camera is still open.
-                    try { Thread.sleep(3000); } catch (InterruptedException e) { return; }
-                }
-            });
-            running.set(th);
-            th.start();
+            video.play(cam, status);
         };
         d.setOnKeyListener((dialog, code, ev) -> {
             if (cams.size() < 2 || ev.getAction() != KeyEvent.ACTION_DOWN) return false;
             if (code == KeyEvent.KEYCODE_DPAD_RIGHT) at[0] = (at[0] + 1) % cams.size();
             else if (code == KeyEvent.KEYCODE_DPAD_LEFT) at[0] = (at[0] + cams.size() - 1) % cams.size();
             else return false;
-            start[0].run();
+            start.run();
             return true;
         });
         d.setOnDismissListener(x -> {
             fullScreenOpen = false;
-            stop(running, conn);
+            video.release();
         });
         fullScreenOpen = true;
         show(d);
-        start[0].run();
-    }
-
-    private static void stop(AtomicReference<Thread> running, AtomicReference<HttpURLConnection> conn) {
-        Thread old = running.getAndSet(null);
-        final HttpURLConnection c = conn.getAndSet(null);
-        if (old != null) old.interrupt();
-        // Closing the connection ends the blocked read; off the main thread, since it can touch the network.
-        if (c != null) new Thread(c::disconnect).start();
+        start.run();
     }
 
     private void show(Dialog d) {
